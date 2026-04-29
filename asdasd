@@ -1,0 +1,282 @@
+-- ЗАДАНИЕ 1
+
+CREATE DATABASE SalesDB_dyoo24;
+USE SalesDB_dyoo24;
+
+-- Таблица клиентов
+CREATE TABLE dbo.Customers(
+    CustomerID INT IDENTITY(1,1) PRIMARY KEY,
+    FullName NVARCHAR(100) NOT NULL,
+    Email NVARCHAR(100) UNIQUE NOT NULL,
+    RegistrationDate DATETIME NOT NULL DEFAULT GETDATE()
+);
+
+-- Таблица заказов
+CREATE TABLE dbo.Orders(
+    OrderID INT IDENTITY(1,1) PRIMARY KEY,
+    CustomerID INT NOT NULL,
+    OrderTotal FLOAT NOT NULL CHECK (OrderTotal > 0),
+    OrderDate DATETIME NOT NULL DEFAULT GETDATE(),
+    [Status] NVARCHAR(20) NOT NULL DEFAULT N'НОВЫЙ',
+    CONSTRAINT FK_Orders_Customers FOREIGN KEY (CustomerID)
+        REFERENCES dbo.Customers(CustomerID)
+);
+
+-- Вторая база
+
+CREATE DATABASE LogisticsDB_dyoo24;
+USE LogisticsDB_dyoo24;
+
+-- Таблица складов
+CREATE TABLE dbo.Warehouses(
+    WarehousesID INT IDENTITY(1,1) PRIMARY KEY,
+    [Location] NVARCHAR(100) UNIQUE NOT NULL,
+    Capacity FLOAT NOT NULL,
+    ManagerContact NVARCHAR(50) NOT NULL DEFAULT N'НЕ НАЗНАЧЕН',
+    CreatedDate DATETIME NOT NULL DEFAULT GETDATE()
+);
+
+-- Таблица отгрузок
+CREATE TABLE dbo.Shipments(
+    ShipmentID INT IDENTITY(1,1) PRIMARY KEY,
+    WarehousesID INT NOT NULL,
+    OrderID INT NOT NULL,
+    TrackingCode NVARCHAR(50) UNIQUE NOT NULL,
+    [Weight] FLOAT NOT NULL,
+    DispatchDate DATETIME NULL,
+    [Status] NVARCHAR(20) NOT NULL DEFAULT N'ОЖИДАЕТ ОТПРАВКИ',
+    CONSTRAINT FK_Shipments_Warehouses FOREIGN KEY (WarehousesID)
+        REFERENCES dbo.Warehouses(WarehousesID)
+);
+
+-- ЛОГИЧЕСКАЯ ССЫЛКА НА ЗАКАЗ ИЗ SalesDB
+
+GO
+CREATE TRIGGER TR_Shipments_CheckOrder
+ON dbo.Shipments
+FOR INSERT, UPDATE
+AS
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM inserted i
+        LEFT JOIN SalesDB_dyoo24.dbo.Orders o ON o.OrderID = i.OrderID
+        WHERE o.OrderID IS NULL
+    )
+    BEGIN
+        RAISERROR(N'Ошибка: Указанный OrderID отсутствует в SalesDB.', 16, 1);
+        ROLLBACK TRANSACTION;
+    END
+END;
+GO
+
+-- ЗАДАНИЕ 2
+
+USE SalesDB_dyoo24;
+GO
+
+-- Список клиентов
+CREATE FUNCTION dbo.fn_GetCustomers()
+RETURNS TABLE
+AS
+RETURN (
+    SELECT 
+        C.CustomerID,
+        C.FullName,
+        C.Email,
+        C.RegistrationDate
+    FROM dbo.Customers AS C
+);
+GO
+
+-- Заказы по статусу
+CREATE FUNCTION dbo.fn_GetOrdersByStatus(@status NVARCHAR(20))
+RETURNS TABLE
+AS
+RETURN (
+    SELECT 
+        O.OrderID,
+        O.CustomerID,
+        O.OrderTotal,
+        O.OrderDate,
+        O.[Status]
+    FROM dbo.Orders AS O
+    WHERE O.[Status] = @status
+);
+GO
+
+
+USE LogisticsDB_dyoo24;
+GO
+
+-- Список складов
+CREATE FUNCTION dbo.fn_GetWarehouses()
+RETURNS TABLE
+AS
+RETURN (
+    SELECT 
+        W.WarehousesID,
+        W.[Location],
+        W.Capacity,
+        W.ManagerContact,
+        W.CreatedDate
+    FROM dbo.Warehouses AS W
+);
+GO
+
+-- Отгрузки по складу
+CREATE FUNCTION dbo.fn_GetShipmentsByWarehouse(@wid INT)
+RETURNS TABLE
+AS
+RETURN (
+    SELECT 
+        S.ShipmentID,
+        S.WarehousesID,
+        S.OrderID,
+        S.TrackingCode,
+        S.[Weight],
+        S.DispatchDate,
+        S.[Status]
+    FROM dbo.Shipments AS S
+    WHERE S.WarehousesID = @wid
+);
+GO
+
+-- ЗАДАНИЕ 3
+
+USE SalesDB_dyoo24;
+GO
+
+CREATE TRIGGER trg_Sales
+ON dbo.Orders
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    BEGIN TRY
+        BEGIN TRAN;
+
+        INSERT INTO LogisticsDB_dyoo24.dbo.Shipments
+        (
+            WarehousesID,
+            OrderID,
+            TrackingCode,
+            DispatchDate,
+            [Weight],
+            [Status]
+        )
+        SELECT 
+            1,
+            i.OrderID,
+            'TRK_' + CONVERT(NVARCHAR(50), NEWID()),
+            NULL,
+            1,
+            N'Ожидает отправки'
+        FROM inserted AS i
+        WHERE i.[Status] = N'Подтвержден';
+
+        COMMIT TRAN;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK TRAN;
+        THROW;
+    END CATCH;
+END;
+GO
+
+-- ЗАДАНИЕ 4 
+
+USE SalesDB_dyoo24;
+GO
+
+-- Добавление клиента
+CREATE PROCEDURE dbo.sp_AddCustomer
+    @FullName NVARCHAR(100),
+    @Mail     NVARCHAR(100)
+AS
+BEGIN
+    INSERT INTO dbo.Customers (FullName, Email)
+    VALUES (@FullName, @Mail);
+END;
+GO
+
+-- Добавление заказа
+CREATE PROCEDURE dbo.sp_AddOrder
+    @ClientID INT,
+    @SumValue FLOAT
+AS
+BEGIN
+    INSERT INTO dbo.Orders (CustomerID, OrderTotal)
+    VALUES (@ClientID, @SumValue);
+END;
+GO
+
+
+-- Добавляем склад (только если его нет)
+IF NOT EXISTS (SELECT 1 FROM LogisticsDB_dyoo24.dbo.Warehouses WHERE [Location] = N'Склад №1')
+BEGIN
+    INSERT INTO LogisticsDB_dyoo24.dbo.Warehouses ([Location], Capacity)
+    VALUES (N'Склад №1', 5000);
+END
+
+
+-- Добавление клиента
+EXEC dbo.sp_AddCustomer 
+     @FullName = N'Серега Суетной',
+     @Mail     = N'seriy@mail.ru';
+
+-- Добавление заказа
+EXEC dbo.sp_AddOrder 
+     @ClientID = 1,
+     @SumValue = 500.0;
+
+
+-- Обновление статуса
+UPDATE dbo.Orders
+SET [Status] = N'Подтвержден'
+WHERE OrderID = 1;
+
+
+-- Проверка отгрузок
+SELECT * FROM LogisticsDB_dyoo24.dbo.fn_GetShipmentsByWarehouse(1);
+
+
+-- Ошибка: отрицательная сумма
+BEGIN TRY
+    EXEC dbo.sp_AddOrder @ClientID = 1, @SumValue = -100;
+END TRY
+BEGIN CATCH
+    PRINT N'Сумма заказа не может быть отрицательной!';
+END CATCH;
+
+
+-- Ошибка: дубликат Email
+BEGIN TRY
+    EXEC dbo.sp_AddCustomer @FullName = N'Клон', @Mail = N'seriy@mail.ru';
+END TRY
+BEGIN CATCH
+    PRINT N'Такой Email уже есть в базе!';
+END CATCH;
+
+
+-- Просмотр данных
+SELECT * FROM dbo.fn_GetCustomers();
+SELECT * FROM dbo.fn_GetOrdersByStatus(N'Подтвержден');
+SELECT * FROM LogisticsDB_dyoo24.dbo.fn_GetShipmentsByWarehouse(1);
+
+
+-- Транзакция с ошибкой
+BEGIN TRY
+    BEGIN TRAN;
+
+        UPDATE dbo.Orders
+        SET OrderTotal = OrderTotal / 0
+        WHERE OrderID = 1;
+
+    COMMIT TRAN;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK TRAN;
+    PRINT N'Произошла ошибка, все изменения отменены';
+END CATCH;
